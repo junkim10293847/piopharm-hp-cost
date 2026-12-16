@@ -216,7 +216,7 @@ const Engine = (() => {
       const shipped = Sh.filter(x => x.key === c + '|' + lot).reduce((a, x) => a + x.qty, 0);
       const q = shipped || Z(N(w['지시량'])) || 0;
       if (!q) return;
-      if (!otherLots.has(c)) otherLots.set(c, []); otherLots.get(c).push({ 로트: lot, 수량: q });
+      if (!otherLots.has(c)) otherLots.set(c, []); otherLots.get(c).push({ 로트: lot, 수량: q, 단위중량: N(w['단위중량']) || null });
     });
     // 출하 기준: 로트목록 행을 출하대장 로트에 맞춤.
     // 로트번호를 '-1', '-2'처럼 나눠 적은 행은 출하대장에 그 이름이 없고 원래 로트가 있으면 원래 로트로 맞춤.
@@ -273,11 +273,26 @@ const Engine = (() => {
         // 당월 생산: 같은 제품의 당월 로트끼리 생산수량 비율
         const grp = base.filter(x => x.제품코드 === r.제품코드 && x.cur);
         const own = grp.reduce((a, x) => a + x.생산수량, 0);
-        const oth = otherLots.get(r.제품코드) || [];
+        let oth = otherLots.get(r.제품코드) || [];
+        // 공동생산 나눔(v3.15): 단가대장 생산중량이 평택 로트 + 다른 로트를 합친 무게일 때만 나눔.
+        // 단가대장 생산중량 = 평택 로트 무게면 그 대장은 평택 로트만의 것 → 나누지 않음. 어느 쪽도 아니면 나누지 않고 오류로.
+        if (oth.length && r.cur.pw) {
+          const pu = x => (x.shipQty && x.shipW) ? x.shipW / x.shipQty : (x.wo.length ? N(x.wo[0]['단위중량']) : null);
+          const ownW = grp.reduce((a, x) => { const u = pu(x); return u == null ? NaN : a + u * x.생산수량; }, 0);
+          const othW = oth.reduce((a, x) => x.단위중량 == null ? NaN : a + x.단위중량 * x.수량, 0);
+          const near = (a, b) => b > 0 && Math.abs(a / b - 1) <= 0.03;
+          if (!isNaN(ownW) && near(r.cur.pw, ownW)) {
+            o.flags.push(`같은 제품 다른 로트(${oth.slice(0, 3).map(x => x.로트).join(', ')})가 이번 달 작업지시에 있지만 단가대장 생산중량(${r.cur.pw.toLocaleString()}kg)이 평택 로트 무게와 같음 → 나누지 않음`);
+            oth = [];
+          } else if (!(!isNaN(ownW) && !isNaN(othW) && near(r.cur.pw, ownW + othW))) {
+            err('공동생산 확인', r.제품코드, r.로트번호, r.제품명, `단가대장 생산중량 ${r.cur.pw.toLocaleString()}kg이 평택 로트(${isNaN(ownW) ? '?' : Math.round(ownW).toLocaleString()}kg)와도, 다른 로트 ${oth.map(x => x.로트).join(', ')} 합계(${isNaN(ownW + othW) ? '?' : Math.round(ownW + othW).toLocaleString()}kg)와도 맞지 않음 → 나누지 않고 대장 금액 그대로 둠(확인 필요)`, r.shipAmt);
+            oth = [];
+          }
+        }
         const othQ = oth.reduce((a, x) => a + x.수량, 0);
         const tot = own + othQ;
         o.원가월 = opts.month; o.원가방식 = '당월 생산'; o.제품생산합 = tot;
-        if (othQ) o.flags.push(`같은 제품을 이번 달 화성에서도 생산(${oth.length}로트·${othQ.toLocaleString()}: ${oth.slice(0, 3).map(x => x.로트).join(', ')}${oth.length > 3 ? ' 외' : ''}) → 단가대장 투입액을 평택 ${own.toLocaleString()} : 화성 ${othQ.toLocaleString()}로 나눔`);
+        if (othQ) o.flags.push(`같은 제품을 이번 달 화성에서도 생산(${oth.length}로트·${othQ.toLocaleString()}: ${oth.slice(0, 3).map(x => x.로트).join(', ')}${oth.length > 3 ? ' 외' : ''}) → 단가대장 생산중량이 둘을 합친 무게라 투입액을 평택 ${own.toLocaleString()} : 화성 ${othQ.toLocaleString()}로 나눔`);
         o.개당원가 = tot ? r.cur.제조금액 / tot : 0;
         o.Full원가 = r.shipQty * o.개당원가;
         o.Full원료 = r.cur.제조금액 ? o.Full원가 * r.cur.원료 / r.cur.제조금액 : 0;
@@ -371,6 +386,12 @@ const Engine = (() => {
       o.H매출 = shipAmt * (1 - K); o.H원료 = Z(fullR) * (1 - K); o.H자재 = (Z(fullC) - Z(fullR)) * (1 - K);
       o.원가율 = (o.원가 != null && o.매출) ? o.원가 / o.매출 : null;
       o.cur = c;
+      // v3.15: 로트목록에도, 이전 달 로트목록에도 없는 평택 작업지시(10-30)·비오팜2공장 출하는 평택 매출에 넣지 않고 오류로(추측하지 않음)
+      if (!pm) {
+        err('로트목록 없음', g.제품코드, g.로트번호, g.제품명, `${o.근거}로 평택 생산으로 보이지만 ${opts.month}월·이전 달 로트목록에 없음${o.지시일자 ? `(지시일자 ${o.지시일자})` : ''} → 평택 매출에 넣지 않음. 평택이면 로트목록에 추가해 주세요`, shipAmt || null);
+        o.제외 = true; o.출하금액 = shipAmt; o.매출 = 0; o.원가 = null; o.원료 = null; o.자재 = null; o.H매출 = 0; o.H원료 = 0; o.H자재 = 0; o.원가율 = null;
+        o.flags = o.flags.filter(f => !/원가 빈칸/.test(f)); o.flags.push('로트목록 없음 → 평택 매출에서 뺌(오류 탭 확인)');
+      }
       return o;
     }).sort((a, b) => b.매출 - a.매출);
   }
@@ -579,7 +600,8 @@ const Engine = (() => {
     });
     const seen = new Set(), why = new Set(ERRS.filter(e => e.종류 === '생산월 확인').map(e => e.코드 + e.로트));
     const 오류 = ERRS.filter(e => { const k = e.종류 + e.코드 + e.로트; if (seen.has(k) || (e.종류 === '원가 빈칸' && why.has(e.코드 + e.로트))) return false; seen.add(k); return true; });
-    return { opts, lotSheet: lotInfo.sheet, lots, prev, hw, stock, carry, totalShip, byClass, internal, P, P당월, P전월, H, Hl, Hu, 미확인, 오류 };
+    const 제외 = { 매출: prev.filter(o => o.제외).reduce((a, o) => a + Z(o.출하금액), 0), 건수: prev.filter(o => o.제외).length };   // 로트목록 없음 → 평택·화성 어디에도 안 넣은 출하
+    return { opts, lotSheet: lotInfo.sheet, lots, prev, hw, stock, carry, totalShip, byClass, internal, P, P당월, P전월, H, Hl, Hu, 미확인, 제외, 오류 };
   }
   return { run, readLots, T, N, RATIO, DEFAULT_RULES };
 })();

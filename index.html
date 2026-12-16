@@ -1306,6 +1306,7 @@ function render() {
     ${row('<span class="tag hs">화성</span>', '', S.H)}
     ${row('<span class="muted">　└ 화성 출하 품목</span>', '', S.Hu)}
     ${row('<span class="muted">　└ 평택 로트의 화성분</span>', '', S.Hl)}
+    ${S.X.매출 ? row('<span class="muted">로트목록 없음(오류 탭 — 평택·화성 미배정)</span>', '', S.X) : ''}
     ${row('합계', 'sum', S.T)}</tbody>`;
   const miss = [R.미확인.평택 ? `평택 ${won(R.미확인.평택)}원` : '', R.Hu.미확인매출 ? `화성 ${won(R.Hu.미확인매출)}원` : ''].filter(Boolean).join(', ');
   $('sumNote').textContent = `원료 = 반제품+주정, 자재 = 나머지. 단가대장 기준 재료비입니다.${miss ? ` 원가를 찾지 못한 매출(${miss})은 매출에만 들어갑니다.` : ''}`;

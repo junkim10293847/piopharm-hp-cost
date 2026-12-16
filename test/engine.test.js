@@ -63,7 +63,8 @@ test('로트목록에 없는 평택 출하(작업지시 10-30) → 전월 생산
   assert.equal(R.prev.length, 2, '전월 구역 T004 + 로트목록에 없는 T005');
   const o = R.prev.find(x => x.로트번호 === 'T005');
   assert.equal(o.로트번호, 'T005'); assert.equal(o.원가, null, '이전 달 로트목록이 없으면 빈칸');
-  assert.ok(o.flags.some(f => f.includes('생산월 확인 불가')));
+  assert.ok(o.제외 && o.매출 === 0, '로트목록에 없으면 평택 매출에 넣지 않음(v3.15)');
+  assert.ok(R.오류.some(e => e.종류 === '로트목록 없음' && e.로트 === 'T005'));
   const R2 = Engine.run(bookFromWorkbook(XLSX, fixtureWorkbook()), { history: { lotMonth: new Map([['1AA0000003|T005', 8]]) } });
   const p = R2.prev.find(x => x.로트번호 === 'T005');
   assert.equal(p.원가월, 8); assert.match(p.생산월근거, /보관함/);
@@ -75,8 +76,8 @@ test('추정하지 않음: 생산월 단가대장이 없으면 원가 빈칸(당
   const R2 = Engine.run(bookFromWorkbook(XLSX, wb));
   const t4 = R2.prev.find(o => o.로트번호 === 'T004'), t5 = R2.prev.find(o => o.로트번호 === 'T005');
   assert.equal(t4.원가, null); assert.equal(t5.원가, null);
-  assert.ok(t4.flags.some(f => f.includes('원가 빈칸'))); assert.ok(t5.flags.some(f => f.includes('원가 빈칸')));
-  near(R2.미확인.평택, 975000 + 390000, '원가 미확인 평택 매출');
+  assert.ok(t4.flags.some(f => f.includes('원가 빈칸'))); assert.ok(t5.제외);
+  near(R2.미확인.평택, 975000, '원가 미확인 평택 매출(T005는 로트목록 없음으로 뺌)');
   assert.ok(t4.flags.some(f => f.includes('생산월 확인 불가')));
 });
 
@@ -111,10 +112,11 @@ test('화성 품목: 출하중량 × kg당 제조원가', () => {
 test('평택 + 화성 = 출하대장 합계', () => {
   near(R.totalShip, 14165000, '총 출하');
   near(R.P당월.매출, 4800000, '평택 당월 매출'); near(R.P당월.원료, 1020000, '평택 당월 원료'); near(R.P당월.자재, 380000, '평택 당월 자재');
-  near(R.P전월.매출, 975000 + 390000, '전월 생산(전월 구역 + 로트목록에 없는 출하)');
-  near(R.P.매출, 6165000, '평택 매출(전월 포함)');
+  near(R.P전월.매출, 975000, '전월 생산(전월 구역만 — 로트목록에 없는 T005는 오류로 뺌)');
+  near(R.P.매출, 5775000, '평택 매출(전월 포함)');
   near(R.H.매출, 8000000, '화성 매출');
-  near(R.P.매출 + R.H.매출, R.totalShip, '합계 일치');
+  near(R.제외.매출, 390000, '로트목록 없음으로 뺀 출하');
+  near(R.P.매출 + R.H.매출 + R.제외.매출, R.totalShip, '합계 일치');
   near(R.Hu.미확인매출, 300000, '원가 미확인');
 });
 
@@ -140,7 +142,7 @@ test('엑셀 보고서: 시트 7개(오류 포함), 요약 합계 행, 버전 �
   const wb = Report.buildWorkbook(XLSX, R, 'fixture.xlsx');
   assert.deepEqual(wb.SheetNames, ['요약', '평택_당월로트', '평택_전월생산', '화성_품목별', '미출고_재고', '오류', '확인사항']);
   const rows = XLSX.utils.sheet_to_json(wb.Sheets['요약'], { header: 1 });
-  assert.equal(rows[7][0], '합계'); assert.equal(rows[7][1], 14165000);
+  assert.equal(rows[8][0], '합계'); assert.equal(rows[8][1], 14165000); assert.equal(rows[7][1], 390000, '로트목록 없음 행');
   assert.ok(rows.some(r => r[0] === '계산기 버전'));
   assert.equal(XLSX.utils.sheet_to_json(wb.Sheets['평택_당월로트']).length, 4);
 });
@@ -314,7 +316,7 @@ test('선출하: 익월 로트목록에 있는 로트를 이번 달에 출하하
   const R2 = Engine.run(bookFromWorkbook(XLSX, fixtureWorkbook()), { history: { next } });
   const o = R2.prev.find(x => x.로트번호 === lotNo);
   assert.equal(o.구분, '익월 생산 선출하');
-  near(R2.P.매출 + R2.H.매출, R2.totalShip, '합계는 그대로');
+  near(R2.P.매출 + R2.H.매출 + R2.제외.매출, R2.totalShip, '합계는 그대로');
   assert.ok(R2.P.매출 > base.P.매출);
   // 다음 달: 전월 출하가 있으면 잔량에서 빼고 재고 아님 표시
   const R3 = Engine.run(bookFromWorkbook(XLSX, fixtureWorkbook()), { history: { prevShip: new Map([['1AA0000004|T006', { qty: 2000, amt: 1 }]]), prevShipYm: '2026-08' } });
