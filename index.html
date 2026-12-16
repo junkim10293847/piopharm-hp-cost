@@ -401,6 +401,7 @@ dialog.err .act{display:flex;justify-content:flex-end;padding:0 18px 14px}
         <button class="tab" role="tab" id="tab-cy" aria-selected="false" aria-controls="pane">이월 검토<span class="c" id="cCy"></span></button>
         <button class="tab" role="tab" id="tab-st" aria-selected="false" aria-controls="pane">미출고 재고<span class="c" id="cSt"></span></button>
         <button class="tab" role="tab" id="tab-hs" aria-selected="false" aria-controls="pane">화성 품목별<span class="c" id="cHs"></span></button>
+        <button class="tab" role="tab" id="tab-er" aria-selected="false" aria-controls="pane">오류<span class="c" id="cEr"></span></button>
         <button class="tab" role="tab" id="tab-ck" aria-selected="false" aria-controls="pane">확인사항<span class="c" id="cCk"></span></button>
       </div>
       <div id="paneWrap"><div class="pane scroll" id="pane" role="tabpanel"></div></div>
@@ -1310,6 +1311,7 @@ function render() {
   $('sumNote').textContent = `원료 = 반제품+주정, 자재 = 나머지. 단가대장 기준 재료비입니다.${miss ? ` 원가를 찾지 못한 매출(${miss})은 매출에만 들어갑니다.` : ''}`;
   $('cPt').textContent = R.lots.length; $('cPv').textContent = R.prev.length; $('cHs').textContent = R.hw.length;
   $('cSt').textContent = R.stock.rows.length; $('cCk').textContent = flagsOf(R).length;
+  $('cEr').textContent = (R.오류 || []).length; $('tab-er').style.color = (R.오류 || []).length ? 'var(--warn)' : '';
   $('cCy').textContent = R.carry ? R.carry.rows.length : '–';
   renderPane();
 }
@@ -1317,7 +1319,7 @@ function render() {
 let ST_FILTER = 'pt';
 function renderPane() {
   const R = RES; if (!R) return;
-  ['rv', 'pt', 'pv', 'cy', 'st', 'hs', 'ck'].forEach(t => $('tab-' + t).setAttribute('aria-selected', String(t === TAB)));
+  ['rv', 'pt', 'pv', 'cy', 'st', 'hs', 'er', 'ck'].forEach(t => $('tab-' + t).setAttribute('aria-selected', String(t === TAB)));
   const flagsHtml = fs => fs.map(f => `<span class="flag">${esc(f)}</span>`).join(' ');
   const chk = id => isChecked(id) ? ' <span class="chk">확인</span>' : '';
   let h = '', note = '', tools = '';
@@ -1368,6 +1370,14 @@ function renderPane() {
         <td class="num">${won(g.중량)}</td><td class="num">${won(g.매출)}</td><td class="num">${won(g.kg당원가)}</td><td class="num">${won(g.원료)}</td><td class="num">${won(g.자재)}</td><td class="num">${pct(g.원가율)}</td><td class="num">${g.원가월 ?? '–'}</td>
         <td class="t">${g.flag ? `<span class="flag">${esc(g.flag)}</span>` : ''}</td></tr>`).join('') + '</tbody></table>';
     note = '평택에 들어가지 않은 출하를 품목별로 묶었습니다. kg당 원가는 당월 단가대장의 제조금액 ÷ 생산중량이고, 당월 대장에 없는 품목은 원가를 비워 둡니다.';
+  } else if (TAB === 'er') {
+    const E = R.오류 || [];
+    const sum = E.reduce((a, e) => a + (e.금액 || 0), 0);
+    tools = E.length ? `<div class="tools"><span class="muted" style="font-size:12.5px">오류 ${E.length}건 · 관련 매출 ${won(sum)}원 — 금액을 바꾸거나 추측하지 않고 그대로 두었습니다. 원본(로트목록·단가대장)을 고친 뒤 다시 계산해 주세요.</span></div>` : '';
+    h = E.length ? `<table><thead><tr><th class="t">종류</th><th class="t">코드</th><th class="t">로트</th><th class="t">제품명</th><th class="t">내용</th><th>관련 매출</th></tr></thead><tbody>` +
+      E.map(e => `<tr><td class="t warn">${esc(e.종류)}</td><td class="t num">${esc(e.코드)}</td><td class="t num">${esc(e.로트)}</td><td class="t name" title="${esc(e.이름)}">${esc(e.이름)}</td><td class="t">${esc(e.내용)}</td><td class="num">${won(e.금액)}</td></tr>`).join('') + '</tbody></table>'
+      : '<p style="padding:16px;margin:0" class="muted">오류가 없습니다.</p>';
+    note = '헷갈리는 경우(제품코드가 O·0 말고도 다름, 로트목록 행이 다른 제품 로트, 생산월을 알 수 없음, 이번 달 대장에 없음, 생산구분을 알 수 없음)는 금액을 바꾸지 않고 여기에 모읍니다.';
   } else {
     const fl = flagsOf(R);
     h = fl.length ? `<table><thead><tr><th class="t">구분</th><th class="t">코드</th><th class="t">로트·공장</th><th class="t">제품명</th><th class="t">내용</th><th>금액</th></tr></thead><tbody>` +
@@ -1378,7 +1388,7 @@ function renderPane() {
   $('paneWrap').innerHTML = tools + `<div class="pane scroll" id="pane" role="tabpanel">${h}</div>`;
   $('paneNote').textContent = note;
 }
-['rv', 'pt', 'pv', 'cy', 'st', 'hs', 'ck'].forEach(t => $('tab-' + t).onclick = () => { TAB = t; renderPane(); });
+['rv', 'pt', 'pv', 'cy', 'st', 'hs', 'er', 'ck'].forEach(t => $('tab-' + t).onclick = () => { TAB = t; renderPane(); });
 $('paneWrap').onclick = e => {
   const st = e.target.closest('[data-st]'); if (st) { ST_FILTER = st.dataset.st; renderPane(); return; }
   if (e.target.id === 'saveStock') {

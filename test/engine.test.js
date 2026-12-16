@@ -43,10 +43,14 @@ test('화성포장 로트: 평택 80% / 화성 20%', () => {
   near(o.H매출, 200000, '화성분 매출'); near(o.H원료, 80000, '화성분 원료'); near(o.H자재, 20000, '화성분 자재');
 });
 
-test('당월 단가대장에 없는 로트: 이전 달 대장 kg당 원가 × 출하중량', () => {
+test('헷갈리면 오류로: 전월 구역인데 생산월이 없으면 전달로 가정하지 않고 원가 빈칸 + 오류', () => {
   const o = lot('T004');
-  assert.equal(o.원가월, 8);
-  near(o.원가, 1400000, '140kg × 10,000'); near(o.원료, 1000000, '원료'); near(o.자재, 400000, '자재');
+  assert.equal(o.원가, null);
+  assert.ok(R.오류.some(e => e.종류 === '원가 빈칸' && e.로트 === 'T004'));
+  // 보관함에 생산월(8월)이 있으면 8월 대장 kg당 원가 × 출하중량
+  const R2 = Engine.run(bookFromWorkbook(XLSX, fixtureWorkbook()), { history: { lotMonth: new Map([['1AA0000003|T004', 8]]) } });
+  const t4 = R2.prev.find(x => x.로트번호 === 'T004');
+  assert.equal(t4.원가월, 8); near(t4.원가, 1400000, '140kg × 10,000'); near(t4.원료, 1000000, '원료'); near(t4.자재, 400000, '자재');
 });
 
 test('출하 안 된 로트: 매출·원가 0, 잔량을 재료비로 남김', () => {
@@ -73,7 +77,7 @@ test('추정하지 않음: 생산월 단가대장이 없으면 원가 빈칸(당
   assert.equal(t4.원가, null); assert.equal(t5.원가, null);
   assert.ok(t4.flags.some(f => f.includes('원가 빈칸'))); assert.ok(t5.flags.some(f => f.includes('원가 빈칸')));
   near(R2.미확인.평택, 975000 + 390000, '원가 미확인 평택 매출');
-  assert.ok(t4.flags.some(f => f.includes('생산월 8월')));
+  assert.ok(t4.flags.some(f => f.includes('생산월 확인 불가')));
 });
 
 test('규칙 바꾸기: 평택 판단·주정 코드', () => {
@@ -132,9 +136,9 @@ test('FCO가 없으면 로트 잔량으로 추정', () => {
   assert.equal(R2.stock.rows.length, 1); near(R2.stock.rows[0].재료비추정, 300000, '추정');
 });
 
-test('엑셀 보고서: 시트 6개, 요약 합계 행, 버전 정보', () => {
+test('엑셀 보고서: 시트 7개(오류 포함), 요약 합계 행, 버전 정보', () => {
   const wb = Report.buildWorkbook(XLSX, R, 'fixture.xlsx');
-  assert.deepEqual(wb.SheetNames, ['요약', '평택_당월로트', '평택_전월생산', '화성_품목별', '미출고_재고', '확인사항']);
+  assert.deepEqual(wb.SheetNames, ['요약', '평택_당월로트', '평택_전월생산', '화성_품목별', '미출고_재고', '오류', '확인사항']);
   const rows = XLSX.utils.sheet_to_json(wb.Sheets['요약'], { header: 1 });
   assert.equal(rows[7][0], '합계'); assert.equal(rows[7][1], 14165000);
   assert.ok(rows.some(r => r[0] === '계산기 버전'));

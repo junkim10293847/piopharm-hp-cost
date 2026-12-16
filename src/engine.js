@@ -59,6 +59,9 @@ const Engine = (() => {
   // ---------- 로트목록 ----------
   // 지원 형식: ① 미가공 「9월」 시트(생산공장·포장공장) ② 기존 「당월 생산」(평택비율 텍스트, 전월 구간) ③ 「로트목록」 표
   let USE_CONFIRMED = true;
+  // 헷갈리는 경우는 금액을 바꾸지 않고 오류로만 모음 (v3.14)
+  let ERRS = [];
+  const err = (종류, 코드, 로트, 이름, 내용, 금액) => ERRS.push({ 종류, 코드, 로트, 이름, 내용, 금액: 금액 || null });
   function readLots(book) {
     for (const s of book.sheets) {
       const rows = s.rows;
@@ -165,7 +168,7 @@ const Engine = (() => {
         const g = T(lot.생산귀속); const mm = g.match(/(\d{1,2})\s*월/);
         if (mm && !exRe().test(g)) return { m: Number(mm[1]), by: `로트목록 생산귀속 「${g}」` };
         if (lot.구분 === '전월' && hist && hist.lotMonth && hist.lotMonth.has(lot.key)) return { m: hist.lotMonth.get(lot.key), by: '보관함 이전 달 로트목록' };
-        if (lot.구분 === '전월') return { m: month === 1 ? 12 : month - 1, by: '로트목록 전월 구간' };
+        // 전월 구역이라도 생산월이 적혀 있지 않으면 추정하지 않음(전달로 가정하지 않음) → 오류
       }
       if (hist && hist.lotMonth && lot && hist.lotMonth.has(lot.key)) return { m: hist.lotMonth.get(lot.key), by: '보관함 이전 달 로트목록' };
       if (hist && hist.next && lot && hist.next.lots.has(lot.key)) return { m: Number(hist.next.ym.slice(5)), by: `보관함 익월(${Number(hist.next.ym.slice(5))}월) 로트목록 — 선출하`, next: true };
@@ -243,10 +246,10 @@ const Engine = (() => {
       if (l.구분 !== '전월' && !cur && shipQty > 0) {
         for (let k = 1; k <= 3; k++) {
           const m = ((opts.month - k - 1 + 12) % 12) + 1, c = led(l.제품코드, m);
-          if (c && c.제조금액) { pm = { m, by: `이번 달 단가대장에 없고 ${m}월 단가대장에 투입액 있음 → ${m}월 생산분의 ${opts.month}월 매출` }; 이전월출하 = m; break; }
+          if (c && c.제조금액) { err('생산월 확인', l.제품코드, l.로트번호, l.제품명, `${opts.month}월 로트목록에 있지만 ${opts.month}월 단가대장에 없음. ${m}월 대장에 ${Math.round(c.제조금액).toLocaleString()}원 있음 → 이전 생산분이면 로트목록 생산귀속을 「${m}월」로 적어 주세요(원가 비워 둠)`, shipAmt); break; }
         }
       }
-      if (이전월출하) l = { ...l, 구분: '전월', 이전월출하 };
+
       const prev = pm && pm.m !== opts.month ? led(l.제품코드, pm.m) : null;
       return { ...l, key, lotKey, 출하로트: by, 출하나눔: n > 1 ? share : null, K, sh, shipQty, shipW, shipAmt, cur, prev, 생산월: pm,
         wo: Wo.filter(x => x.key === key || x.key === lotKey), od: Od.filter(x => x.key === key || x.key === lotKey), odAll: OdAll.filter(x => x.key === key || x.key === lotKey),
@@ -470,6 +473,7 @@ const Engine = (() => {
 
   function run(book, userOpts = {}) {
     USE_CONFIRMED = userOpts.useConfirmed !== false;
+    ERRS = [];
     const lotInfo = readLots(book);
     const month = userOpts.month || detectMonth(book);
     if (!month) throw new Error('당월을 알 수 없습니다. 당월을 입력하세요.');
@@ -493,8 +497,9 @@ const Engine = (() => {
           const c = [...new Set([...(pool.get(l.로트번호) || []), ...(pool.get(b) || [])])].filter(x => x !== l.제품코드 && !used.has(x + '|' + l.로트번호));
           if (!c.length) continue;
           const same = c.filter(x => O0(x) === O0(l.제품코드));
-          const pickC = same.length === 1 ? same[0] : (c.length === 1 && l.로트번호.length >= 4 ? c[0] : null);
+          const pickC = same.length === 1 ? same[0] : null;   // 영문 O와 숫자 0만 다른 경우만 맞춤
           if (pickC) { l.원래제품코드 = l.제품코드; l.제품코드 = pickC; l.코드근거 = pool === sByLot ? '출하대장' : '작업지시'; used.add(pickC + '|' + l.로트번호); }
+          else err('제품코드 불일치', l.제품코드, l.로트번호, l.제품명, `로트목록 제품코드가 ${pool === sByLot ? '출하대장' : '작업지시'}와 다름. 같은 로트의 코드: ${c.join(', ')} → 맞는 코드를 로트목록에 고쳐 주세요(바꾸지 않음)`);
           break;
         }
       }
@@ -519,11 +524,7 @@ const Engine = (() => {
           if (!shipK.has(c + '|' + lo) || used.has(c + '|' + lo)) return;
           cand.set(c + '|' + lo, { c, lo });
         });
-        if (cand.size === 1) {
-          const { c, lo } = [...cand.values()][0];
-          l.잘못적힌행 = `${l.제품코드} · ${l.로트번호}`; l.원래제품코드 = l.원래제품코드 || l.제품코드; l.제품코드 = c; l.로트번호 = lo; l.코드근거 = '발주현황(같은 제품명·고객사)';
-          used.add(c + '|' + lo);
-        }
+        if (cand.size) err('로트목록 행 확인', l.제품코드, l.로트번호, l.제품명, `이 코드·로트의 출하·작업지시가 없고 로트 ${l.로트번호}는 다른 제품(${others.join(', ')})이 씀. 발주현황 같은 제품명 출하 로트: ${[...cand.values()].map(x => x.c + ' · ' + x.lo).join(', ')} → 로트목록을 고쳐 주세요(바꾸지 않음)`);
       }
     }
     // 같은 로트번호를 다른 제품이 함께 쓰면 -1, -2로 구분해 표시 (계산은 제품코드+로트로 따로)
@@ -571,7 +572,14 @@ const Engine = (() => {
     const Hu = { 매출: s(hw, '매출'), 원료: s(hw, '원료'), 자재: s(hw, '자재'), 미확인매출: hw.filter(g => g.원가 == null).reduce((a, g) => a + g.매출, 0) };
     const H = { 매출: Hl.매출 + Hu.매출, 원료: Hl.원료 + Hu.원료, 자재: Hl.자재 + Hu.자재 };
     const 미확인 = { 평택: [...lots, ...prev].filter(o => o.매출 && o.원가 == null).reduce((a, o) => a + o.매출, 0) };
-    return { opts, lotSheet: lotInfo.sheet, lots, prev, hw, stock, carry, totalShip, byClass, internal, P, P당월, P전월, H, Hl, Hu, 미확인 };
+    // 금액이 빠지거나 비는 것도 오류로
+    [...lots, ...prev].forEach(o => {
+      if (o.K == null && o.shipAmt) err('생산구분 확인', o.제품코드, o.로트번호, o.제품명, `생산구분 「${o.생산구분 || ''}」을 알 수 없어 평택 매출에 넣지 않음`, o.shipAmt);
+      if (o.매출 && o.원가 == null) err('원가 빈칸', o.제품코드, o.로트번호, o.제품명, (o.flags.find(f => /원가 빈칸/.test(f)) || '원가를 정할 근거가 없음') + ' — 원가는 비워 둠', o.매출);
+    });
+    const seen = new Set(), why = new Set(ERRS.filter(e => e.종류 === '생산월 확인').map(e => e.코드 + e.로트));
+    const 오류 = ERRS.filter(e => { const k = e.종류 + e.코드 + e.로트; if (seen.has(k) || (e.종류 === '원가 빈칸' && why.has(e.코드 + e.로트))) return false; seen.add(k); return true; });
+    return { opts, lotSheet: lotInfo.sheet, lots, prev, hw, stock, carry, totalShip, byClass, internal, P, P당월, P전월, H, Hl, Hu, 미확인, 오류 };
   }
   return { run, readLots, T, N, RATIO, DEFAULT_RULES };
 })();
