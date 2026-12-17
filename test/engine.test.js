@@ -343,19 +343,21 @@ test('가공 파일의 「제품코드」·「로트번호(확인)」 열을 먼
   assert.ok(R2.lots.find(o => o.로트번호 === 'T001').flags.some(f => f.includes('가공 파일에서 제품코드를')));
 });
 
-test('생산지원 원본(생산공장·포장공장만): 평택비율 1 일괄(v3.16)', () => {
+test('생산지원 원본(생산공장·포장공장만): 비율 매기기(v3.17)', () => {
   const wb = fixtureWorkbook();
   const XL = XLSX.utils;
   const lotName = wb.SheetNames.find(n => /당월|로트/.test(n));
   const rows = XL.sheet_to_json(wb.Sheets[lotName], { header: 1 });
   const lot = Engine.readLots(bookFromWorkbook(XLSX, wb)).lots;
   const raw = [['No.', '제품코드\n(제공자료)', '로트번호\n(제공자료)', '제품명', '고객사', '규격', '단가', '완료수량', '완료금액', '비고', '포장유형', '제형', '생산공장', '포장공장', '(생산귀속 월)', '비고'],
-    ...lot.filter(l => l.구분 !== '전월').map((l, i) => [i + 1, l.제품코드, l.로트번호, l.제품명, l.고객사, 1, l.완료단가, l.완료수량, 0, '', '', '', '평택', i % 2 ? '화성' : '평택/화성', '9월마감', '완료'])];
+    ...lot.filter(l => l.구분 !== '전월').map((l, i) => [i + 1, l.제품코드, l.로트번호, l.제품명, l.고객사, 1, l.완료단가, l.완료수량, 0, '', '', '', '평택', i % 2 ? '화성' : '평택', '9월마감', '완료'])];
   const wb2 = XLSX.utils.book_new();
   wb.SheetNames.filter(n => n !== lotName).forEach(n => XLSX.utils.book_append_sheet(wb2, wb.Sheets[n], n));
   XLSX.utils.book_append_sheet(wb2, XL.aoa_to_sheet(raw), '9월');
-  const R2 = Engine.run(bookFromWorkbook(XLSX, wb2), {});
-  assert.ok(R2.lots.length > 0 && R2.lots.every(o => o.K === 1), '생산지원 원본은 모두 평택비율 1');
+  const R2 = Engine.run(bookFromWorkbook(XLSX, wb2), { rules: { rawRatio: 'all1' } });
+  assert.ok(R2.lots.length > 0 && R2.lots.every(o => o.K === 1), '일괄 1 설정이면 모두 1');
   assert.ok(R2.lots.some(o => o.flags.some(f => f.includes('평택비율 1(일괄)'))));
+  const R3 = Engine.run(bookFromWorkbook(XLSX, wb2), {});
+  assert.ok(R3.lots.some(o => o.K === 0.8), '기본: 평택 생산·화성 포장 → 화성포장 80%(v3.17)');
   void rows;
 });

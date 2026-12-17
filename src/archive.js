@@ -180,7 +180,7 @@ const Archive = (() => {
           let gOut = g;
           if (processed) {
             // 「전월 생산」 구역·시트: 이번 달에 출하된 이전 생산분 — 그 달 로트목록에 「전월」로 함께 저장(생산월로 쓰지 않음)
-            if (l.구분 === '전월' || /전월/.test(s.name)) { m = fileM || sheetM; gOut = '전월'; skip.push(l.로트번호); }
+            if (l.구분 === '전월' || /전월/.test(s.name)) { const pm = monthIn(g); m = fileM || sheetM; gOut = pm ? `전월 ${pm}월 생산` : '전월'; skip.push(l.로트번호); }
             else if (!m) m = sheetM || fileM;          // 가공 파일 「당월 생산」 = 파일의 달, 「실제 9월 생산이지만…」 = 시트 이름의 달
           } else if (!m && l.구분 === '전월' && sheetM) m = sheetM === 1 ? 12 : sheetM - 1;
           const row = [l.제품코드, l.로트번호, l.제품명, l.고객사, l.생산구분, l.완료수량, l.완료단가, typeof gOut === 'undefined' ? g : gOut, '', l.원본 || '', l.생산공장 || '', l.포장공장 || ''];
@@ -277,7 +277,7 @@ const Archive = (() => {
     const fixC = c => (/^10[A-Z]/.test(T(c)) ? '1O' + T(c).slice(2) : T(c));   // 이력 계산용: 10S… → 1OS… (O를 0으로 입력)
     Object.values(all).filter(r => r.kind === 'lots' && within(r.ym) && r.ym !== ym).sort((a, b) => a.ym < b.ym ? -1 : 1).forEach(r => {
       const mm = Number(r.ym.slice(5));
-      r.rows.slice(1).forEach(x => { if (T(x[7]) === '전월') return; const k = fixC(x[0]) + '|' + x[1]; if (T(x[4])) lotLine.set(k, T(x[4])); if (lotMonth.has(k) && lotMonth.get(k) !== mm) conflict.push(k); else lotMonth.set(k, mm); });
+      r.rows.slice(1).forEach(x => { if (T(x[7]).startsWith('전월')) return; const k = fixC(x[0]) + '|' + x[1]; if (T(x[4])) lotLine.set(k, T(x[4])); if (lotMonth.has(k) && lotMonth.get(k) !== mm) conflict.push(k); else lotMonth.set(k, mm); });
     });
     // 이월: 이전 달 로트목록 완료수량 − 생산월부터 직전 달까지 출하량 (출하대장 기준)
     const add = (a, k) => { const [yy, mm] = a.split('-').map(Number), t = yy * 12 + mm - 1 + k; return `${Math.floor(t / 12)}-${pad(t % 12 + 1)}`; };
@@ -296,7 +296,7 @@ const Archive = (() => {
       const goodLots = new Set(r.rows.slice(1).filter(x => !/^10[A-Z]/.test(T(x[0]))).map(x => base(x[1])));
       const seenK = new Set();
       r.rows.slice(1).forEach(x => {
-        if (T(x[7]) === '전월') return;
+        if (T(x[7]).startsWith('전월')) return;
         if (/^10[A-Z]/.test(T(x[0])) && goodLots.has(base(x[1]))) return;     // 오타 코드 행인데 같은 로트의 확인된 행이 있음
         const k = fixC(x[0]) + '|' + T(x[1]), made = Number(x[5]) || 0;
         if (seenK.has(k)) return; seenK.add(k);
@@ -306,7 +306,7 @@ const Archive = (() => {
     });
     const carry = carryRows.length ? { asOf: pym, rows: carryRows } : null;
     // 익월 로트목록(선출하 확인용)과 전월 출하대장(이번 달 로트 중 먼저 나간 것)
-    const nl = all[`lots:${nym}`], next = nl ? { ym: nym, lots: new Map(nl.rows.slice(1).filter(x => T(x[7]) !== '전월').map(x => [T(x[0]) + '|' + T(x[1]), { 생산구분: T(x[4]), 완료수량: Number(x[5]) || 0, 제품명: T(x[2]) }])) } : null;
+    const nl = all[`lots:${nym}`], next = nl ? { ym: nym, lots: new Map(nl.rows.slice(1).filter(x => !T(x[7]).startsWith('전월')).map(x => [T(x[0]) + '|' + T(x[1]), { 생산구분: T(x[4]), 완료수량: Number(x[5]) || 0, 제품명: T(x[2]) }])) } : null;
     const ps = all[`ship:${pym}`]; let prevShip = null;
     if (ps) { prevShip = new Map(); ps.rows.slice(1).forEach(x => { const k = T(x[4]) + '|' + T(x[7]), q = Number(x[9]) || 0, a = Number(x[13]) || 0; const o = prevShip.get(k) || { qty: 0, amt: 0 }; o.qty += q; o.amt += a; prevShip.set(k, o); }); }
     return { book: { sheets }, history: { lotMonth, lotLine, conflict, carry, next, prevShip, prevShipYm: ps ? pym : null }, missing, ledMonths: leds.map(r => r.ym).sort() };

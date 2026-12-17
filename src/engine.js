@@ -22,7 +22,7 @@ const Engine = (() => {
   const noSpace = s => s.replace(/\s/g, '');
   const RATIO = { '평택': 1, '화성포장': 0.8, '멀티연질': 0.6, '정제화성': 0.2, '화성': 0 };
   // 바뀔 수 있는 규칙 (화면 「계산 규칙」에서 바꿈). run()이 시작할 때 정해짐
-  const DEFAULT_RULES = { rawRatio: 'all1', ptWo: '10-30', ptSite: '비오팜2공장', semiPrefix: '3', alcohol: ['4C00000149'], exclude: ['이월', '취소', '보류', '예정'], ownCust: ['비오팜'] };
+  const DEFAULT_RULES = { rawRatio: 'byPlant', ptWo: '10-30', ptSite: '비오팜2공장', semiPrefix: '3', alcohol: ['4C00000149'], exclude: ['이월', '취소', '보류', '예정'], ownCust: ['비오팜'] };
   let RU = { ...DEFAULT_RULES };
   const exRe = () => new RegExp((RU.exclude && RU.exclude.length ? RU.exclude : ['\\uFFFF']).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
 
@@ -75,6 +75,8 @@ const Engine = (() => {
       hdrIdx.forEach((hi, k) => {
         const h = rows[hi].map(Clean);
         const find = (...names) => { for (const n of names) { const p = h.indexOf(n); if (p >= 0) return p; } return -1; };
+        // 가공 파일 「전월 생산」 구역 맨 왼쪽 칸의 「6월 생산」 같은 표시 → 생산귀속(v3.17)
+        const rowLabelMonth = r => { for (let j = 0; j < Math.min(3, r.length); j++) { const m = T(r[j]).match(/^(\d{1,2})\s*월\s*생산/); if (m) return m[1] + '월'; } return ''; };
         const findStart = pre => h.findIndex(x => x.startsWith(pre));
         const cProd = find('제품코드(제공자료)') >= 0 ? find('제품코드(제공자료)') : findStart('제품코드');
         const cLot = find('로트번호(제공자료)', '로트번호', '로트번호(확인)');
@@ -104,6 +106,8 @@ const Engine = (() => {
             const mk = cMake >= 0 ? T(r[cMake]) : '', pk = cPack >= 0 ? T(r[cPack]) : '';
             if (mk === '평택' && pk === '평택') line = '평택';
             else if (mk === '평택' && pk === '화성') line = '화성포장';
+            else if (mk === '화성' && pk === '평택') line = '정제화성';              // 멀티팩 평택 포장, 정제 화성 생산 (11월 가공파일 기준 0.2)
+            else if (/^평택\s*\/\s*화성$/.test(mk) && pk === '평택') line = '평택';   // 멀티팩·연질 평택, 정제 화성 (11월 가공파일 기준 1)
             else if (mk === '화성' && pk === '화성') line = '화성';
             else if (!line) line = mk || pk ? `${mk}/${pk}` : '';
           }
@@ -113,9 +117,9 @@ const Engine = (() => {
           const code = codeOk || code0, lotUse = lotOk || lot;
           if (!code) continue;
           lots.push({
-            구분: cMonth >= 0 && T(r[cMonth]) === '전월' ? '전월' : section, 행: i + 1, 제품코드: code, 로트번호: lotUse, 제품명: T(r[cName]), 고객사: T(r[cCust]),
+            구분: cMonth >= 0 && T(r[cMonth]).startsWith('전월') ? '전월' : section, 행: i + 1, 제품코드: code, 로트번호: lotUse, 제품명: T(r[cName]), 고객사: T(r[cCust]),
             ...(codeOk && code0 && codeOk !== code0 ? { 확인코드: code0 } : {}), ...(lotOk && lotOk !== lot ? { 확인로트: lot } : {}),
-            생산구분: line, 완료수량: qty, 완료단가: N(r[cPrice]), 생산귀속: cMonth >= 0 ? T(r[cMonth]) : '',
+            생산구분: line, 완료수량: qty, 완료단가: N(r[cPrice]), 생산귀속: cMonth >= 0 ? T(r[cMonth]) : rowLabelMonth(r),
             ...(rawSup ? { 원본: '생산지원', 생산공장: mk0, 포장공장: pk0 } : {}),
           });
         }
@@ -265,7 +269,8 @@ const Engine = (() => {
     return base.map(r => {
       const o = { ...r, flags: [] };
       if (r.K == null) o.flags.push('생산구분 확인');
-      if (r.원본 === '생산지원' && r.K === 1 && r.생산구분 !== '평택') o.flags.push(`평택비율 1(일괄) — 생산지원 생산공장 ${r.생산공장 || '–'} · 포장공장 ${r.포장공장 || '–'}`);
+      if (r.원본 === '생산지원' && RU.rawRatio === 'all1' && r.생산구분 !== '평택') o.flags.push(`평택비율 1(일괄) — 생산지원 생산공장 ${r.생산공장 || '–'} · 포장공장 ${r.포장공장 || '–'}`);
+      else if (r.원본 === '생산지원' && r.K != null) o.flags.push(`평택비율 ${Math.round(r.K * 100)}%(${r.생산구분}) — 생산지원 생산공장 ${r.생산공장 || '–'} · 포장공장 ${r.포장공장 || '–'}`);
       if (r.잘못적힌행) o.flags.push(`로트목록에 ${r.잘못적힌행}로 적힌 행 → ${r.제품코드} · ${r.로트번호}로 맞춤(${r.코드근거}, 원본 확인)`);
       else if (r.원래제품코드) o.flags.push(`제품코드 ${r.원래제품코드} → ${r.제품코드}(${r.코드근거} 기준으로 맞춤, 원본 확인)`);
       if (r.확인코드) o.flags.push(`가공 파일에서 제품코드를 ${r.확인코드} → ${r.제품코드}로 고친 값 사용`);
