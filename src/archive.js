@@ -73,7 +73,7 @@ const Archive = (() => {
     wo: ['지시번호', '지시일자', '생산라인', '제품로트번호', '지시제품', '제품명', '규격', '지시량', '단위중량'],
   };
   const FORCE = { lots: '로트목록', ship: '출하대장', order: '발주현황', wo: '작업지시', led: '단가대장', fco: 'FCO' };
-  const LOT_HDR = ['제품코드', '로트번호', '제품명', '고객사', '생산구분', '완료수량', '완료단가', '생산귀속월', '비고'];
+  const LOT_HDR = ['제품코드', '로트번호', '제품명', '고객사', '생산구분', '완료수량', '완료단가', '생산귀속월', '비고', '원본', '생산공장', '포장공장'];
 
   // 파일 하나 → { records, skipped, needMonth, notes }
   // record = { key: 'led:2026-09' | 'ship:…' | 'fco:…' | 'lots:…' | 'order' | 'wo', kind, ym, rows, n, src }
@@ -183,7 +183,7 @@ const Archive = (() => {
             if (l.구분 === '전월' || /전월/.test(s.name)) { m = fileM || sheetM; gOut = '전월'; skip.push(l.로트번호); }
             else if (!m) m = sheetM || fileM;          // 가공 파일 「당월 생산」 = 파일의 달, 「실제 9월 생산이지만…」 = 시트 이름의 달
           } else if (!m && l.구분 === '전월' && sheetM) m = sheetM === 1 ? 12 : sheetM - 1;
-          const row = [l.제품코드, l.로트번호, l.제품명, l.고객사, l.생산구분, l.완료수량, l.완료단가, typeof gOut === 'undefined' ? g : gOut, ''];
+          const row = [l.제품코드, l.로트번호, l.제품명, l.고객사, l.생산구분, l.완료수량, l.완료단가, typeof gOut === 'undefined' ? g : gOut, '', l.원본 || '', l.생산공장 || '', l.포장공장 || ''];
           if (/^10[A-Z]/.test(l.제품코드)) row[8] = '제품코드 확인(O를 0으로 입력한 것으로 보임)';
           if (!m) { noMonth.push(row); continue; }
           const ym = ymFromMonth(m, today);

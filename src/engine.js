@@ -22,7 +22,7 @@ const Engine = (() => {
   const noSpace = s => s.replace(/\s/g, '');
   const RATIO = { '평택': 1, '화성포장': 0.8, '멀티연질': 0.6, '정제화성': 0.2, '화성': 0 };
   // 바뀔 수 있는 규칙 (화면 「계산 규칙」에서 바꿈). run()이 시작할 때 정해짐
-  const DEFAULT_RULES = { ptWo: '10-30', ptSite: '비오팜2공장', semiPrefix: '3', alcohol: ['4C00000149'], exclude: ['이월', '취소', '보류', '예정'], ownCust: ['비오팜'] };
+  const DEFAULT_RULES = { rawRatio: 'all1', ptWo: '10-30', ptSite: '비오팜2공장', semiPrefix: '3', alcohol: ['4C00000149'], exclude: ['이월', '취소', '보류', '예정'], ownCust: ['비오팜'] };
   let RU = { ...DEFAULT_RULES };
   const exRe = () => new RegExp((RU.exclude && RU.exclude.length ? RU.exclude : ['\\uFFFF']).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
 
@@ -84,7 +84,7 @@ const Engine = (() => {
         const okVal = v => { const t = T(v); return t && t !== '0' && !t.startsWith('#') && t.toLowerCase() !== 'true' && t.toLowerCase() !== 'false'; };
         const cName = find('제품명'), cCust = find('고객사');
         const cLine = find('생산구분', '평택비율');
-        const cMake = find('생산공장'), cPack = find('포장공장');
+        const cMake = find('생산공장'), cPack = find('포장공장'), cSrc = find('원본');
         const cQty = find('완료수량'), cPrice = find('완료단가') >= 0 ? find('완료단가') : find('단가');
         const cMonth = find('(생산귀속월)', '생산귀속월');
         let section = '당월';
@@ -95,6 +95,9 @@ const Engine = (() => {
           const lot = T(r[cLot]); const qty = N(r[cQty]);
           if (!lot || qty == null || (cProd < 0 && cProdOk < 0)) continue;
           let line = cLine >= 0 ? T(r[cLine]) : '';
+          // 생산지원 원본(평택비율 칸 없이 생산공장·포장공장만 있는 표) — v3.16: 평택 생산 목록이므로 비율은 일단 1로 일괄(생산공장·포장공장은 나중 비율 기준용으로 보관)
+          const rawSup = (cLine < 0 && (cMake >= 0 || cPack >= 0)) || (cSrc >= 0 && T(r[cSrc]) === '생산지원');
+          const mk0 = cMake >= 0 ? T(r[cMake]) : '', pk0 = cPack >= 0 ? T(r[cPack]) : '';
           // 평택비율을 숫자로 적은 표(1·0.8·0.6·0.2)는 생산구분으로 바꿈
           if (!RATIO.hasOwnProperty(line) && line !== '' && !isNaN(Number(line))) { const v = Number(line); line = v === 1 ? '평택' : v === 0.8 ? '화성포장' : v === 0.6 ? '멀티연질' : v === 0.2 ? '정제화성' : v === 0 ? '화성' : line; }
           if (!RATIO.hasOwnProperty(line)) {
@@ -113,6 +116,7 @@ const Engine = (() => {
             구분: cMonth >= 0 && T(r[cMonth]) === '전월' ? '전월' : section, 행: i + 1, 제품코드: code, 로트번호: lotUse, 제품명: T(r[cName]), 고객사: T(r[cCust]),
             ...(codeOk && code0 && codeOk !== code0 ? { 확인코드: code0 } : {}), ...(lotOk && lotOk !== lot ? { 확인로트: lot } : {}),
             생산구분: line, 완료수량: qty, 완료단가: N(r[cPrice]), 생산귀속: cMonth >= 0 ? T(r[cMonth]) : '',
+            ...(rawSup ? { 원본: '생산지원', 생산공장: mk0, 포장공장: pk0 } : {}),
           });
         }
       });
@@ -162,6 +166,7 @@ const Engine = (() => {
       }
     }
     const led = (p, m) => Lg.get(p + '|' + m) || null;
+    const ledMonths = p => [...Lg.values()].filter(x => x.p === p).map(x => x.m).sort((a, b) => a - b);   // 이 제품이 있는 단가대장 월(안내용 — 자동으로 고르지 않음)
     // 이전 생산분의 생산월: 로트목록의 생산귀속 월(당월 목록 또는 보관함의 이전 달 목록)로만 정함. 추정하지 않음
     const prodMonth = (lot, hist) => {
       if (lot) {
@@ -187,7 +192,7 @@ const Engine = (() => {
         Fco.set(p, o);
       }
     }
-    return { OdAll, Od, Wo, Sh: Sh.filter(r => !own.has(T(r['매출업체']))), Internal, Lg, led, prodMonth, Fco };
+    return { OdAll, Od, Wo, Sh: Sh.filter(r => !own.has(T(r['매출업체']))), Internal, Lg, led, ledMonths, prodMonth, Fco };
   }
 
   const isPtWo = w => !!RU.ptWo && T(w['지시번호']).startsWith(RU.ptWo);
@@ -234,7 +239,8 @@ const Engine = (() => {
     const rows = new Map(); keyed.forEach(x => rows.set(x.key, (rows.get(x.key) || 0) + 1));
     const base = keyed.map(({ l, key, by }) => {
       const lotKey = l.제품코드 + '|' + l.로트번호;
-      const K = RATIO.hasOwnProperty(l.생산구분) ? (opts.ratio[l.생산구분] ?? RATIO[l.생산구분]) : null;
+      const all1 = l.원본 === '생산지원' && RU.rawRatio === 'all1';
+      const K = all1 ? 1 : RATIO.hasOwnProperty(l.생산구분) ? (opts.ratio[l.생산구분] ?? RATIO[l.생산구분]) : null;
       const sh = Sh.filter(x => x.key === key);
       const n = rows.get(key), share = n > 1 ? (cnt.get(key) ? Z(l.완료수량) / cnt.get(key) : 1 / n) : 1;
       const shipQty = sh.reduce((a, x) => a + x.qty, 0) * share, shipW = sh.reduce((a, x) => a + x.w, 0) * share, shipAmt = sh.reduce((a, x) => a + x.amt, 0) * share;
@@ -255,9 +261,11 @@ const Engine = (() => {
         wo: Wo.filter(x => x.key === key || x.key === lotKey), od: Od.filter(x => x.key === key || x.key === lotKey), odAll: OdAll.filter(x => x.key === key || x.key === lotKey),
         생산수량: Math.max(Z(l.완료수량), shipQty) };
     });
+    const listKeys = new Set(keyed.map(x => x.key));
     return base.map(r => {
       const o = { ...r, flags: [] };
       if (r.K == null) o.flags.push('생산구분 확인');
+      if (r.원본 === '생산지원' && r.K === 1 && r.생산구분 !== '평택') o.flags.push(`평택비율 1(일괄) — 생산지원 생산공장 ${r.생산공장 || '–'} · 포장공장 ${r.포장공장 || '–'}`);
       if (r.잘못적힌행) o.flags.push(`로트목록에 ${r.잘못적힌행}로 적힌 행 → ${r.제품코드} · ${r.로트번호}로 맞춤(${r.코드근거}, 원본 확인)`);
       else if (r.원래제품코드) o.flags.push(`제품코드 ${r.원래제품코드} → ${r.제품코드}(${r.코드근거} 기준으로 맞춤, 원본 확인)`);
       if (r.확인코드) o.flags.push(`가공 파일에서 제품코드를 ${r.확인코드} → ${r.제품코드}로 고친 값 사용`);
@@ -302,15 +310,19 @@ const Engine = (() => {
         o.단가대장중량 = r.cur.pw; o.로트중량합 = isNaN(lw) ? null : lw;
         if (r.cur.pw && o.로트중량합 && Math.abs(o.로트중량합 / r.cur.pw - 1) > 0.03) o.flags.push('단가대장 생산량 ≠ 로트 합계');
         if (!r.cur.제조금액) o.flags.push('단가대장 금액 0(임가공)');
-        if (!r.shipQty) o.flags.push('출하 없음(당월 생산 → 미출고 재고)');
-        else if (r.생산수량 > r.shipQty) o.flags.push(`부분 출하(잔량 ${(r.생산수량 - r.shipQty).toLocaleString()})`);
+        if (!r.shipQty) {
+          o.flags.push('출하 없음(당월 생산 → 미출고 재고)');
+          // 같은 제품을 로트목록에 없는 로트로 출하했으면 후보로 알려 줌(로트번호는 바꾸지 않음)
+          const cands = [...new Set(Sh.filter(x => T(x['품목코드']) === r.제품코드 && !listKeys.has(x.key)).map(x => T(x['로트번호'])))];
+          if (cands.length) err('로트 확인', r.제품코드, r.로트번호, r.제품명, `로트목록 로트 ${r.로트번호}는 ${opts.month}월 출하가 없고, 같은 제품을 로트목록에 없는 ${cands.join(', ')}(으)로 출하함 → 같은 로트면 로트목록을 ${cands.join(', ')}(으)로 고쳐 주세요(금액은 바꾸지 않음)`, Sh.filter(x => T(x['품목코드']) === r.제품코드 && !listKeys.has(x.key)).reduce((a2, x) => a2 + x.amt, 0));
+        } else if (r.생산수량 > r.shipQty) o.flags.push(`부분 출하(잔량 ${(r.생산수량 - r.shipQty).toLocaleString()})`);
       } else if (r.shipQty) {
         o.원가방식 = '이전 생산(출하중량 × 생산월 kg당 원가)'; o.생산월근거 = r.생산월 ? r.생산월.by : null;
         if (r.prev && r.prev.pw) {
           o.원가월 = r.prev.m; o.개당원가 = r.shipQty ? (r.shipW * r.prev.제조금액 / r.prev.pw) / r.shipQty : 0;
           o.Full원가 = r.shipW * r.prev.제조금액 / r.prev.pw;
           o.Full원료 = r.prev.제조금액 ? o.Full원가 * r.prev.원료 / r.prev.제조금액 : 0;
-        } else { o.원가월 = null; o.Full원가 = null; o.Full원료 = null; o.flags.push(r.생산월 ? `생산월 ${r.생산월.m}월 단가대장 없음 → 원가 빈칸` : '생산월 확인 불가(로트목록 생산귀속 없음) → 원가 빈칸');
+        } else { o.원가월 = null; o.Full원가 = null; o.Full원료 = null; o.flags.push(r.생산월 ? `생산월 ${r.생산월.m}월 단가대장 없음 → 원가 빈칸` : `생산월 확인 불가(로트목록 생산귀속 없음) → 원가 빈칸${(() => { const ms = src.ledMonths(r.제품코드).filter(m => m < opts.month); return ms.length ? ` · 이 제품이 있는 단가대장: ${ms.map(m => m + '월').join(', ')} — 생산귀속 칸에 해당 월을 적어 주세요` : ''; })()}`);
           // 다른 달 대장에 이 제품이 있으면 알려만 줌(쓰지는 않음)
           const ms = [...src.Lg.values()].filter(x => x.p === r.제품코드 && x.m !== opts.month && x.제조금액).map(x => `${x.m}월 ${Math.round(x.제조금액).toLocaleString()}원`);
           if (ms.length) o.flags.push(`단가대장 ${ms.join(', ')}에 이 제품 투입액 있음 → 생산월 확인 후 생산귀속 입력`); }
